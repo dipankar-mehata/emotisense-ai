@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AppLanguage } from '../types/emotion';
 
 interface SpeechRecognitionInstance {
   continuous: boolean;
@@ -22,7 +23,10 @@ interface SpeechRecognitionResultEvent {
   };
 }
 
-export function useRealtimeVoice(onFinalTranscript: (text: string) => void) {
+export function useRealtimeVoice(
+  language: AppLanguage,
+  onFinalTranscript: (text: string) => void
+) {
   const [voiceActive, setVoiceActive] = useState(true);
   const [listening, setListening] = useState(false);
   const [aiSpeaking, setAiSpeaking] = useState(false);
@@ -31,6 +35,8 @@ export function useRealtimeVoice(onFinalTranscript: (text: string) => void) {
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const wantListeningRef = useRef<boolean>(true);
   const aiSpeakingRef = useRef<boolean>(false);
+  const langRef = useRef<AppLanguage>(language);
+  langRef.current = language;
   const callbackRef = useRef(onFinalTranscript);
   callbackRef.current = onFinalTranscript;
 
@@ -52,7 +58,7 @@ export function useRealtimeVoice(onFinalTranscript: (text: string) => void) {
       const rec = new SpeechCtor();
       rec.continuous = true;
       rec.interimResults = true;
-      rec.lang = 'en-US';
+      rec.lang = langRef.current === 'hi' ? 'hi-IN' : 'en-US';
 
       rec.onresult = (event) => {
         if (aiSpeakingRef.current) return;
@@ -137,6 +143,16 @@ export function useRealtimeVoice(onFinalTranscript: (text: string) => void) {
     }
   }, [startRecognizer]);
 
+  // Restart recognizer cleanly when language toggles English <-> Hindi
+  useEffect(() => {
+    if (!SpeechCtor || !wantListeningRef.current || aiSpeakingRef.current) return;
+    if (recognitionRef.current) {
+      stopRecognizer();
+      const t = window.setTimeout(() => startRecognizer(), 220);
+      return () => window.clearTimeout(t);
+    }
+  }, [language, SpeechCtor, startRecognizer, stopRecognizer]);
+
   const speakReply = useCallback(
     (text: string, enabled: boolean) => {
       if (!enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -147,9 +163,21 @@ export function useRealtimeVoice(onFinalTranscript: (text: string) => void) {
       setAiSpeaking(true);
       stopRecognizer();
 
+      const hasDevanagari = /[\u0900-\u097F]/.test(text);
+      const targetLang = hasDevanagari || langRef.current === 'hi' ? 'hi-IN' : 'en-US';
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 1.03;
+      utterance.lang = targetLang;
+      utterance.rate = 1.02;
       utterance.pitch = 1.0;
+
+      const voices = window.speechSynthesis.getVoices();
+      const prefix = targetLang.slice(0, 2).toLowerCase();
+      const matchedVoice =
+        voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
+      if (matchedVoice) {
+        utterance.voice = matchedVoice;
+      }
 
       const finish = () => {
         aiSpeakingRef.current = false;

@@ -1,5 +1,5 @@
-import { useEffect, useRef, type RefObject } from 'react';
-import { Camera, CameraOff, Crosshair, Mic, MicOff, Video } from 'lucide-react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import { Camera, CameraOff, Check, Crosshair, Mic, MicOff, Video } from 'lucide-react';
 import { EMOTION_UI, type AudioTelemetry, type VideoTelemetry } from '../types/emotion';
 
 interface VideoPanelProps {
@@ -29,6 +29,13 @@ export function VideoPanel({
 }: VideoPanelProps) {
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [calibrated, setCalibrated] = useState(false);
+
+  const handleCalibrateClick = () => {
+    onCalibrate();
+    setCalibrated(true);
+    window.setTimeout(() => setCalibrated(false), 2400);
+  };
 
   useEffect(() => {
     const canvas = overlayRef.current;
@@ -46,17 +53,17 @@ export function VideoPanel({
     const rh = h * canvas.height;
 
     const ui = EMOTION_UI[videoTelemetry.dominant];
-    ctx.strokeStyle = ui.color;
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#2F5D50';
+    ctx.lineWidth = 2.5;
     ctx.strokeRect(rx, ry, rw, rh);
 
     const badgeText = `${ui.emoji} ${ui.label} ${Math.round(videoTelemetry.confidence * 100)}%`;
-    ctx.font = 'bold 13px Inter, sans-serif';
+    ctx.font = '600 12px Inter, sans-serif';
     const textW = ctx.measureText(badgeText).width + 16;
     const tagY = Math.max(4, ry - 26);
-    ctx.fillStyle = ui.color;
+    ctx.fillStyle = '#2F5D50';
     ctx.fillRect(rx, tagY, textW, 22);
-    ctx.fillStyle = '#020617';
+    ctx.fillStyle = '#FFFFFF';
     ctx.fillText(badgeText, rx + 8, tagY + 15);
   }, [cameraOn, videoTelemetry]);
 
@@ -87,9 +94,7 @@ export function VideoPanel({
       const data = new Uint8Array(analyser.frequencyBinCount);
       analyser.getByteTimeDomainData(data);
 
-      const activeColor = audioTelemetry?.speech_detected
-        ? EMOTION_UI[audioTelemetry.dominant].color
-        : '#475569';
+      const activeColor = audioTelemetry?.speech_detected ? '#2F5D50' : '#A8ACA6';
       ctx.strokeStyle = activeColor;
       ctx.lineWidth = 2.4;
       ctx.beginPath();
@@ -112,11 +117,11 @@ export function VideoPanel({
     <section className="card" aria-labelledby="sensor-heading">
       <div className="card-header">
         <h2 id="sensor-heading" className="card-title">
-          <Video size={18} aria-hidden="true" />
-          Live Vision &amp; Audio Sensors
+          <Video size={17} aria-hidden="true" />
+          Camera &amp; Voice
         </h2>
         <span className="subtle-badge">
-          {videoTelemetry ? `${videoTelemetry.inference_ms} ms/frame` : 'Auto-Starting'}
+          {cameraOn ? (videoTelemetry?.face_detected ? 'Face detected' : 'Looking for face') : 'Camera off'}
         </span>
       </div>
 
@@ -159,38 +164,38 @@ export function VideoPanel({
 
         <button
           type="button"
-          className="btn"
+          className={`btn ${calibrated ? 'btn-active' : ''}`}
           title="Set your current relaxed face & voice as the neutral baseline"
-          onClick={onCalibrate}
+          onClick={handleCalibrateClick}
         >
-          <Crosshair size={16} aria-hidden="true" />
-          Calibrate Neutral
+          {calibrated ? <Check size={15} aria-hidden="true" /> : <Crosshair size={15} aria-hidden="true" />}
+          {calibrated ? 'Baseline Saved' : 'Set Neutral Baseline'}
         </button>
       </div>
 
       {mediaError && (
-        <p role="alert" style={{ color: '#fca5a5', fontSize: '0.82rem', marginTop: 10, marginBottom: 0 }}>
-          Sensor notice: {mediaError}
+        <p role="alert" style={{ color: 'var(--text-muted)', fontSize: '0.81rem', marginTop: 10, marginBottom: 0 }}>
+          Notice: {mediaError}
         </p>
       )}
 
       <div className="waveform-box">
         <div className="waveform-meta">
           <span>
-            Audio Prosody:{' '}
+            Voice Tone:{' '}
             {micOn
               ? audioTelemetry?.speech_detected
                 ? `${EMOTION_UI[audioTelemetry.dominant].emoji} ${EMOTION_UI[audioTelemetry.dominant].label}`
-                : 'Listening for speech...'
-              : 'Mic Off'}
+                : 'Listening...'
+              : 'Mic off'}
           </span>
           <span>
             {audioTelemetry?.speech_detected
-              ? `Pitch ${audioTelemetry.pitch_hz} Hz · RMS ${audioTelemetry.rms_energy}`
-              : '16 kHz Adaptive DSP'}
+              ? `${audioTelemetry.pitch_hz} Hz`
+              : 'Ready'}
           </span>
         </div>
-        <canvas ref={waveCanvasRef} width={360} height={50} className="waveform-canvas" />
+        <canvas ref={waveCanvasRef} width={360} height={44} className="waveform-canvas" />
       </div>
     </section>
   );

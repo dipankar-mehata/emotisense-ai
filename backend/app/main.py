@@ -1,4 +1,4 @@
-"""FastAPI server for EmotiSense AI (Real-time Video + Audio + Voice Conversation WebSocket)."""
+"""FastAPI server for EmotiSense AI (Real-time Video + Audio + Voice Conversation WebSocket & REST)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from .conversation_engine import EmpatheticConversationEngine
 from .fusion_engine import MultimodalFusionEngine
 from .models_manager import ensure_models
 from .text_emotion import TextEmotionAnalyzer
-from .video_emotion import VideoEmotionAnalyzer
+from .video_emotion import VideoEmotionAnalyzer, VideoSessionTracker
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("emotisense.api")
@@ -49,15 +49,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="EmotiSense AI — Real-Time Multimodal Voice & Vision Emotion Companion",
-    version="2.0.0",
+    title="EmotiSense — Real-Time Multimodal Voice & Vision Emotion Companion",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=True,
+    allow_credentials=CORS_ORIGINS != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -66,41 +66,55 @@ app.add_middleware(
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     history: list[dict[str, str]] = Field(default_factory=list)
+    language: str = Field(default="en")
+    video_scores: dict[str, float] | None = None
+    video_confidence: float = 0.0
+    audio_scores: dict[str, float] | None = None
+    audio_confidence: float = 0.0
 
 
 class TextAnalyzeRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000)
 
 
+class FrameAnalyzeRequest(BaseModel):
+    data: str = Field(..., min_length=16)
+
+
+class AudioAnalyzeRequest(BaseModel):
+    data: str = Field(..., min_length=4)
+    sample_rate: int = 16000
+
+
+def _active_llm_label() -> str:
+    if conversation_engine._detected_ollama_model:
+        return f"ollama:{conversation_engine._detected_ollama_model}"
+    if GROQ_API_KEY:
+        return "groq-open-source"
+    if HF_TOKEN:
+        return "huggingface-open-source"
+    if OPEN_LLM_ENABLED:
+        return "open-source:gpt-oss-20b"
+    if GEMINI_API_KEY:
+        return "gemini"
+    if OPENAI_API_KEY:
+        return "openai-compat"
+    return "local-empathetic-engine"
+
+
 @app.get("/api/health")
 def health() -> dict[str, object]:
+    # Lazily ensure ONNX models if lifespan was skipped in serverless environments
+    if video_analyzer._fer_session is None or video_analyzer._yunet is None:
+        ensure_models(download_if_missing=True)
+        video_analyzer.reload_models()
     return {
         "status": "ok",
         "video_engine": video_analyzer._engine_name,
         "yunet_loaded": video_analyzer._yunet is not None,
         "emotions": list(EMOTIONS),
         "emotion_meta": EMOTION_META,
-        "llm_provider": (
-            f"ollama:{conversation_engine._detected_ollama_model}"
-            if conversation_engine._detected_ollama_model
-            else (
-                "groq-open-source"
-                if GROQ_API_KEY
-                else (
-                    "huggingface-open-source"
-                    if HF_TOKEN
-                    else (
-                        "open-source:gpt-oss-20b"
-                        if OPEN_LLM_ENABLED
-                        else (
-                            "gemini"
-                            if GEMINI_API_KEY
-                            else ("openai-compat" if OPENAI_API_KEY else "local-empathetic-engine")
-                        )
-                    )
-                )
-            )
-        ),
+        "llm_provider": _active_llm_label(),
     }
 
 
@@ -115,15 +129,58 @@ def analyze_text(req: TextAnalyzeRequest) -> dict[str, object]:
     }
 
 
+@app.post("/api/analyze/frame")
+async def analyze_frame(req: FrameAnalyzeRequest) -> dict[str, object]:
+    if video_analyzer._fer_session is None or video_analyzer._yunet is None:
+        await asyncio.to_thread(ensure_models, True)
+        video_analyzer.reload_models()
+    vres = await asyncio.to_thread(video_analyzer.analyze_base64_frame, req.data)
+    return {
+        "face_detected": vres.face_detected,
+        "bbox": vres.bbox,
+        "dominant": vres.dominant,
+        "confidence": vres.confidence,
+        "scores": vres.scores,
+        "inference_ms": vres.inference_ms,
+        "engine": vres.engine,
+        "smile_ratio": vres.smile_ratio,
+        "cue": vres.cue,
+    }
+
+
+@app.post("/api/analyze/audio")
+async def analyze_audio(req: AudioAnalyzeRequest) -> dict[str, object]:
+    analyzer = AudioEmotionAnalyzer(sample_rate=req.sample_rate)
+    ares = await asyncio.to_thread(analyzer.analyze_base64_pcm16, req.data, req.sample_rate)
+    return {
+        "speech_detected": ares.speech_detected,
+        "dominant": ares.dominant,
+        "confidence": ares.confidence,
+        "scores": ares.scores,
+        "rms_energy": ares.rms_energy,
+        "pitch_hz": ares.pitch_hz,
+        "spectral_centroid_hz": ares.spectral_centroid_hz,
+        "zero_crossing_rate": ares.zero_crossing_rate,
+        "cue": ares.cue,
+        "inference_ms": ares.inference_ms,
+    }
+
+
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest) -> dict[str, object]:
     text_res = text_analyzer.analyze(req.message)
     fusion = MultimodalFusionEngine()
+    if req.video_scores and req.video_confidence > 0.05:
+        fusion.update_modality("video", req.video_scores, req.video_confidence, active=True)
+    if req.audio_scores and req.audio_confidence > 0.05:
+        fusion.update_modality("audio", req.audio_scores, req.audio_confidence, active=True)
     fusion.update_modality(
         "text", text_res.scores, text_res.confidence, active=True, cues=text_res.matched_cues
     )
     fused = fusion.fuse(trigger_source="text")
-    reply = await conversation_engine.generate_reply(req.message, fused, req.history)
+    reply = await conversation_engine.generate_reply(
+        req.message, fused, req.history, language=req.language
+    )
     return {
         "reply": reply.reply,
         "provider": reply.provider,
@@ -140,24 +197,27 @@ async def chat_endpoint(req: ChatRequest) -> dict[str, object]:
 async def websocket_session(websocket: WebSocket) -> None:
     """Bi-directional real-time WebSocket for video, audio, mood shifts, and live voice chat."""
     await websocket.accept()
+    if video_analyzer._fer_session is None or video_analyzer._yunet is None:
+        await asyncio.to_thread(ensure_models, True)
+        video_analyzer.reload_models()
+
     fusion = MultimodalFusionEngine()
     audio_analyzer = AudioEmotionAnalyzer(sample_rate=16000)
+    video_tracker = VideoSessionTracker()
     history: list[dict[str, str]] = []
     last_mood_note: str | None = None
     last_proactive_ts: float = 0.0
     proactive_enabled: bool = True
-    baseline_logits: np.ndarray | None = None
+    session_language: str = "en"
     last_raw_logits: list[float] | None = None
+    last_smile_ratio: float = 0.0
+    last_mouth_lift: float = 0.0
 
     await websocket.send_json(
         {
             "type": "session_ready",
             "video_engine": video_analyzer._engine_name,
-            "llm_provider": (
-                f"ollama:{conversation_engine._detected_ollama_model}"
-                if conversation_engine._detected_ollama_model
-                else ("groq-llama" if GROQ_API_KEY else ("hf-qwen" if HF_TOKEN else "local-empathetic-engine"))
-            ),
+            "llm_provider": _active_llm_label(),
             "emotions": list(EMOTIONS),
             "fused_state": fusion.fuse(),
         }
@@ -171,15 +231,24 @@ async def websocket_session(websocket: WebSocket) -> None:
             if msg_type == "video_frame":
                 frame_b64 = str(payload.get("data", ""))
                 should_calibrate = bool(payload.get("calibrate", False))
+                if should_calibrate:
+                    video_tracker.start_calibration(frames=5)
+
                 vres = await asyncio.to_thread(
                     video_analyzer.analyze_base64_frame,
                     frame_b64,
-                    None if should_calibrate else baseline_logits,
+                    None,
+                    video_tracker,
                 )
                 if vres.raw_logits is not None:
                     last_raw_logits = vres.raw_logits
-                    if should_calibrate:
-                        baseline_logits = np.array(vres.raw_logits, dtype=np.float32)
+                    last_smile_ratio = vres.smile_ratio
+                    last_mouth_lift = vres.mouth_lift
+                    if video_tracker.calib_remaining > 0:
+                        video_tracker.push_calibration_sample(
+                            vres.raw_logits, vres.smile_ratio, vres.mouth_lift
+                        )
+
                 cues = [vres.cue] if vres.cue else []
                 fusion.update_modality(
                     "video",
@@ -206,7 +275,7 @@ async def websocket_session(websocket: WebSocket) -> None:
                             "engine": vres.engine,
                             "smile_ratio": vres.smile_ratio,
                             "cue": vres.cue,
-                            "calibrated": baseline_logits is not None,
+                            "calibrated": video_tracker.baseline_logits is not None,
                         },
                         "fused_state": fused,
                     }
@@ -223,7 +292,7 @@ async def websocket_session(websocket: WebSocket) -> None:
                     last_proactive_ts = now_ts
                     ms = fused["mood_shift"]
                     proactive = await conversation_engine.generate_mood_checkin(
-                        ms["from_emotion"], ms["to_emotion"], fused
+                        ms["from_emotion"], ms["to_emotion"], fused, language=session_language
                     )
                     history.append({"role": "assistant", "text": proactive.reply})
                     await websocket.send_json(
@@ -275,7 +344,12 @@ async def websocket_session(websocket: WebSocket) -> None:
                 user_text = str(payload.get("text", "")).strip()
                 if not user_text:
                     continue
+                msg_lang = str(payload.get("language", session_language))
+                if msg_lang in {"en", "hi"}:
+                    session_language = msg_lang
                 tres = text_analyzer.analyze(user_text)
+                if tres.detected_script == "hi":
+                    session_language = "hi"
                 fusion.update_modality(
                     "text",
                     tres.scores,
@@ -285,7 +359,11 @@ async def websocket_session(websocket: WebSocket) -> None:
                 )
                 fused = fusion.fuse(trigger_source="conversation")
                 reply = await conversation_engine.generate_reply(
-                    user_text, fused, history, mood_shift_note=last_mood_note
+                    user_text,
+                    fused,
+                    history,
+                    mood_shift_note=last_mood_note,
+                    language=session_language,
                 )
                 last_mood_note = None
                 last_proactive_ts = asyncio.get_running_loop().time()
@@ -313,9 +391,17 @@ async def websocket_session(websocket: WebSocket) -> None:
             elif msg_type == "set_proactive":
                 proactive_enabled = bool(payload.get("enabled", True))
 
+            elif msg_type == "set_language":
+                lang = str(payload.get("language", "en")).lower()
+                if lang in {"en", "hi"}:
+                    session_language = lang
+
             elif msg_type == "calibrate_neutral":
                 if last_raw_logits is not None and len(last_raw_logits) == 8:
-                    baseline_logits = np.array(last_raw_logits, dtype=np.float32)
+                    video_tracker.start_calibration(frames=5)
+                    video_tracker.push_calibration_sample(
+                        last_raw_logits, last_smile_ratio, last_mouth_lift
+                    )
                     audio_analyzer.reset_baseline()
                     await websocket.send_json(
                         {
@@ -334,8 +420,11 @@ async def websocket_session(websocket: WebSocket) -> None:
                     )
 
             elif msg_type == "calibrate":
+                video_tracker.start_calibration(frames=5)
                 if last_raw_logits is not None and len(last_raw_logits) == 8:
-                    baseline_logits = np.array(last_raw_logits, dtype=np.float32)
+                    video_tracker.push_calibration_sample(
+                        last_raw_logits, last_smile_ratio, last_mouth_lift
+                    )
                 audio_analyzer.reset_baseline()
                 await websocket.send_json(
                     {
@@ -347,7 +436,7 @@ async def websocket_session(websocket: WebSocket) -> None:
 
             elif msg_type == "reset":
                 fusion.reset()
-                baseline_logits = None
+                video_tracker.reset()
                 last_raw_logits = None
                 audio_analyzer.reset_baseline()
                 history.clear()

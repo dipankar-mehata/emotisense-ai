@@ -1,3 +1,5 @@
+export type AppLanguage = 'en' | 'hi';
+
 export type EmotionLabel =
   | 'happy'
   | 'sad'
@@ -85,13 +87,69 @@ export interface TimelinePoint {
 
 export const EMOTION_UI: Record<
   EmotionLabel,
-  { label: string; emoji: string; color: string; bg: string }
+  { label: string; labelHi: string; emoji: string; color: string; bg: string; note: string; noteHi: string }
 > = {
-  happy: { label: 'Happy', emoji: '😊', color: '#22c55e', bg: 'rgba(34, 197, 94, 0.16)' },
-  sad: { label: 'Sad', emoji: '😢', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.16)' },
-  angry: { label: 'Angry', emoji: '😠', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.16)' },
-  surprised: { label: 'Surprised', emoji: '😲', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.16)' },
-  fearful: { label: 'Fearful', emoji: '😨', color: '#a855f7', bg: 'rgba(168, 85, 247, 0.16)' },
-  disgusted: { label: 'Disgusted', emoji: '🤢', color: '#84cc16', bg: 'rgba(132, 204, 22, 0.16)' },
-  neutral: { label: 'Neutral', emoji: '😐', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.16)' },
+  happy: {
+    label: 'Happy',
+    labelHi: 'खुश',
+    emoji: '😊',
+    color: '#2F5D50',
+    bg: '#E8F0ED',
+    note: 'You seem upbeat and at ease.',
+    noteHi: 'आप खुश और सहज लग रहे हैं।',
+  },
+  sad: {
+    label: 'Sad',
+    labelHi: 'उदास',
+    emoji: '😢',
+    color: '#4F5D59',
+    bg: '#EFECE6',
+    note: 'You seem a little low — take your time.',
+    noteHi: 'आप थोड़े उदास लग रहे हैं — आराम से बात करें।',
+  },
+  angry: {
+    label: 'Frustrated',
+    labelHi: 'गुस्सा',
+    emoji: '😠',
+    color: '#3B403E',
+    bg: '#EFECE6',
+    note: 'Sensing tension — want to talk it through?',
+    noteHi: 'थोड़ा तनाव महसूस हो रहा है — क्या आप बात करना चाहेंगे?',
+  },
+  surprised: {
+    label: 'Surprised',
+    labelHi: 'हैरान',
+    emoji: '😲',
+    color: '#3A6B5C',
+    bg: '#E8F0ED',
+    note: 'Something caught your attention.',
+    noteHi: 'कुछ दिलचस्प या अचानक हुआ लगता है।',
+  },
+  fearful: {
+    label: 'Anxious',
+    labelHi: 'चिंतित',
+    emoji: '😨',
+    color: '#575B57',
+    bg: '#EFECE6',
+    note: 'Sensing some worry — we can take it slow.',
+    noteHi: 'थोड़ी चिंता लग रही है — हम आराम से बात कर सकते हैं।',
+  },
+  disgusted: {
+    label: 'Uneasy',
+    labelHi: 'असहज',
+    emoji: '🤢',
+    color: '#646B64',
+    bg: '#EFECE6',
+    note: 'You seem a bit uncomfortable right now.',
+    noteHi: 'आप अभी थोड़े असहज लग रहे हैं।',
+  },
+  neutral: {
+    label: 'Calm',
+    labelHi: 'सामान्य',
+    emoji: '😐',
+    color: '#646762',
+    bg: '#EFECE6',
+    note: 'You look calm and centered.',
+    noteHi: 'आप शांत और संतुलित लग रहे हैं।',
+  },
 };

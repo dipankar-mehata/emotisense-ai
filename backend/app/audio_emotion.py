@@ -1,4 +1,4 @@
-"""Real-time vocal acoustic prosody & speaker-adaptive mood shift detector."""
+"""Real-time vocal acoustic prosody & speaker-adaptive emotion detector."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class AudioEmotionResult:
 
 
 class AudioEmotionAnalyzer:
-    """Adaptive acoustic prosody analyzer tracking pitch, energy, timbre, and mood shifts."""
+    """Adaptive acoustic prosody analyzer tracking pitch, jitter, energy, timbre, and mood shifts."""
 
     def __init__(self, sample_rate: int = 16000) -> None:
         self.sample_rate = sample_rate
@@ -86,6 +86,12 @@ class AudioEmotionAnalyzer:
         freqs = rfftfreq(sig.size, d=1.0 / sr)
         centroid = float(np.sum(freqs * mag) / np.sum(mag))
 
+        # High-to-low spectral energy balance (tense/strained vs warm/soft)
+        power = mag ** 2
+        low_band = float(np.sum(power[freqs < 650.0])) + 1e-9
+        high_band = float(np.sum(power[freqs >= 2000.0]))
+        hf_ratio = high_band / low_band
+
         norm_mag = mag / (np.linalg.norm(mag) + 1e-9)
         flux = 0.0
         if self._prev_spectrum is not None and self._prev_spectrum.size == norm_mag.size:
@@ -93,13 +99,18 @@ class AudioEmotionAnalyzer:
         self._prev_spectrum = norm_mag
 
         pitch_hz = self._estimate_pitch(sig, sr)
+        pitch_jitter = self._estimate_pitch_jitter(sig, sr)
 
         frame_len = max(1, sig.size // 8)
-        sub_energies = [
-            float(np.sqrt(np.mean(sig[i * frame_len : (i + 1) * frame_len] ** 2)))
-            for i in range(8)
-        ]
+        sub_energies = np.array(
+            [
+                float(np.sqrt(np.mean(sig[i * frame_len : (i + 1) * frame_len] ** 2)))
+                for i in range(8)
+            ],
+            dtype=np.float32,
+        )
         energy_std = float(np.std(sub_energies))
+        energy_cv = energy_std / max(float(np.mean(sub_energies)), 1e-4)
 
         mfcc = self._compute_mfcc(mag, freqs, n_mfcc=13)
         mfcc1 = float(mfcc[1]) if mfcc.size > 1 else 0.0
@@ -122,10 +133,10 @@ class AudioEmotionAnalyzer:
             self._baseline_pitch = 0.92 * self._baseline_pitch + 0.08 * pitch_hz
 
         abs_arousal = (
-            0.40 * min(1.0, rms / 0.11)
+            0.38 * min(1.0, rms / 0.11)
             + 0.28 * min(1.0, max(0.0, (pitch_hz - 105.0) / 160.0))
             + 0.18 * min(1.0, max(0.0, (centroid - 650.0) / 2100.0))
-            + 0.14 * min(1.0, energy_std / 0.045)
+            + 0.16 * min(1.0, energy_std / 0.045)
         )
         shift_boost = (
             0.35 * np.tanh(energy_delta_pct / 45.0)
@@ -133,62 +144,74 @@ class AudioEmotionAnalyzer:
             + 0.20 * np.tanh(centroid_delta / 500.0)
         )
         arousal = float(np.clip(abs_arousal + 0.22 * shift_boost, 0.0, 1.0))
-        sharpness = min(1.0, zcr / 0.16) + min(1.0, flux * 1.5)
+        sharpness = min(1.0, zcr / 0.16) + min(1.0, flux * 1.5) + min(0.6, hf_ratio * 0.45)
 
         raw = {e: 0.03 for e in EMOTIONS}
         cue = ""
 
         if arousal >= 0.58 or energy_delta_pct > 40.0 or pitch_delta > 38.0:
-            if sharpness > 1.12 and (rms > 0.065 or energy_delta_pct > 45.0):
-                raw["angry"] += 0.48 + 0.22 * arousal
-                raw["surprised"] += 0.20
+            if pitch_jitter > 24.0 and energy_cv > 0.35 and rms < 0.09:
+                raw["fearful"] += 0.46 + 0.18 * arousal
+                raw["surprised"] += 0.22
+                raw["sad"] += 0.12
+                cue = "Trembling or anxious vocal cadence"
+            elif sharpness > 1.18 and (rms > 0.065 or energy_delta_pct > 45.0):
+                raw["angry"] += 0.50 + 0.22 * arousal
+                raw["surprised"] += 0.18
                 raw["fearful"] += 0.12
-                cue = "Vocal tension & high energy surge"
-            elif pitch_delta > 35.0 and energy_std > 0.02:
-                raw["surprised"] += 0.42
+                cue = "Vocal tension & high energy"
+            elif pitch_delta > 32.0 and energy_std > 0.018:
+                raw["surprised"] += 0.44
                 raw["happy"] += 0.34
-                cue = f"Pitch jumped +{pitch_delta:.0f} Hz"
-            elif pitch_hz > 175 or mfcc1 < 0 or energy_std > 0.015:
-                raw["happy"] += 0.46 + 0.18 * arousal
-                raw["surprised"] += 0.24
-                cue = "Upbeat & expressive vocal tone"
+                cue = f"Pitch rose +{pitch_delta:.0f} Hz"
+            elif pitch_hz > 170 or mfcc1 < 0 or energy_std > 0.015:
+                raw["happy"] += 0.48 + 0.18 * arousal
+                raw["surprised"] += 0.22
+                cue = "Upbeat & expressive voice"
             else:
-                raw["happy"] += 0.36
-                raw["surprised"] += 0.30
+                raw["happy"] += 0.38
+                raw["surprised"] += 0.28
                 raw["angry"] += 0.18
                 cue = "Elevated vocal energy"
         elif arousal >= 0.30:
             if energy_delta_pct < -28.0 or pitch_delta < -25.0:
-                raw["sad"] += 0.46
-                raw["neutral"] += 0.32
-                cue = "Voice softened & pitch dropped"
+                raw["sad"] += 0.48
+                raw["neutral"] += 0.30
+                cue = "Voice softened & pitch dipped"
+            elif pitch_jitter > 28.0 and centroid > 1250:
+                raw["fearful"] += 0.40
+                raw["neutral"] += 0.30
+                cue = "Unsteady vocal tone"
             elif pitch_hz >= 160 and energy_std > 0.014:
-                raw["happy"] += 0.40
+                raw["happy"] += 0.42
                 raw["neutral"] += 0.30
                 cue = "Warm conversational tone"
             elif centroid < 1000 and energy_std < 0.013:
                 raw["sad"] += 0.38
                 raw["neutral"] += 0.36
-                cue = "Low-brightness calm/subdued tone"
+                cue = "Quiet, subdued tone"
             else:
-                raw["neutral"] += 0.48
-                raw["happy"] += 0.20
+                raw["neutral"] += 0.50
+                raw["happy"] += 0.18
                 cue = "Steady conversational tone"
         else:
             if rms < 0.030 and (pitch_hz == 0.0 or pitch_hz < 150):
                 raw["sad"] += 0.50
                 raw["neutral"] += 0.30
                 raw["fearful"] += 0.10
-                cue = "Soft, low-arousal speech"
+                cue = "Soft, low-energy speech"
             else:
-                raw["neutral"] += 0.54
-                raw["sad"] += 0.22
+                raw["neutral"] += 0.55
+                raw["sad"] += 0.20
                 cue = "Calm speech"
 
         total = sum(raw.values()) or 1.0
         scores = {e: round(raw[e] / total, 4) for e in EMOTIONS}
         dominant = max(scores, key=lambda k: scores[k])
-        confidence = min(0.92, max(0.38, 0.42 + 0.45 * min(1.0, rms / 0.09)))
+
+        sorted_probs = sorted(scores.values(), reverse=True)
+        margin = sorted_probs[0] - (sorted_probs[1] if len(sorted_probs) > 1 else 0.0)
+        confidence = min(0.93, max(0.38, 0.42 + 0.36 * min(1.0, rms / 0.09) + 0.25 * margin))
 
         return AudioEmotionResult(
             speech_detected=True,
@@ -223,21 +246,54 @@ class AudioEmotionAnalyzer:
 
     @staticmethod
     def _estimate_pitch(sig: np.ndarray, sr: int) -> float:
+        """Normalized autocorrelation F0 estimator with parabolic peak interpolation."""
         chunk = sig[: min(sig.size, 4096)]
         if chunk.size < 512:
             return 0.0
+        min_lag = max(1, int(sr / 420.0))
+        max_lag = min(chunk.size // 2, int(sr / 75.0))
+        if max_lag <= min_lag:
+            return 0.0
+
         corr = np.correlate(chunk, chunk, mode="full")[chunk.size - 1 :]
         if corr[0] <= 1e-8:
             return 0.0
-        min_lag = max(1, int(sr / 420.0))
-        max_lag = min(corr.size - 1, int(sr / 75.0))
-        if max_lag <= min_lag:
+
+        # Normalize by overlapping window energy to avoid low-lag bias
+        sq = chunk ** 2
+        cum = np.concatenate(([0.0], np.cumsum(sq)))
+        lags = np.arange(min_lag, max_lag)
+        e1 = cum[chunk.size - lags]
+        e2 = cum[chunk.size] - cum[lags]
+        denom = np.sqrt(np.maximum(e1 * e2, 1e-12))
+        norm_corr = corr[min_lag:max_lag] / denom
+
+        rel_idx = int(np.argmax(norm_corr))
+        if norm_corr[rel_idx] < 0.35:
             return 0.0
-        segment = corr[min_lag:max_lag]
-        peak_idx = int(np.argmax(segment)) + min_lag
-        if corr[peak_idx] < 0.22 * corr[0]:
+
+        # Parabolic interpolation around peak
+        refined_lag = float(rel_idx + min_lag)
+        if 0 < rel_idx < norm_corr.size - 1:
+            y0, y1, y2 = norm_corr[rel_idx - 1], norm_corr[rel_idx], norm_corr[rel_idx + 1]
+            denom_p = 2.0 * (2.0 * y1 - y0 - y2)
+            if abs(denom_p) > 1e-9:
+                refined_lag += float(np.clip((y0 - y2) / denom_p, -0.5, 0.5))
+
+        return float(sr / max(refined_lag, 1.0))
+
+    @classmethod
+    def _estimate_pitch_jitter(cls, sig: np.ndarray, sr: int) -> float:
+        if sig.size < 1800:
             return 0.0
-        return float(sr / peak_idx)
+        third = sig.size // 3
+        pitches = [
+            cls._estimate_pitch(sig[i * third : (i + 1) * third], sr) for i in range(3)
+        ]
+        voiced = [p for p in pitches if p > 0]
+        if len(voiced) < 2:
+            return 0.0
+        return float(np.std(voiced))
 
     @staticmethod
     def _compute_mfcc(mag: np.ndarray, freqs: np.ndarray, n_mfcc: int = 13) -> np.ndarray:

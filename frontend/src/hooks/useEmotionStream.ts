@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  AudioTelemetry,
-  ChatMessage,
-  EmotionLabel,
-  FusedState,
-  MoodShiftEvent,
-  TimelinePoint,
-  VideoTelemetry,
+import {
+  EMOTION_UI,
+  type AppLanguage,
+  type AudioTelemetry,
+  type ChatMessage,
+  type EmotionLabel,
+  type FusedState,
+  type MoodShiftEvent,
+  type TimelinePoint,
+  type VideoTelemetry,
 } from '../types/emotion';
 
 const INITIAL_SCORES = {
@@ -88,6 +90,9 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
   const [cameraOn, setCameraOn] = useState(false);
   const [micOn, setMicOn] = useState(false);
   const [proactiveMode, setProactiveMode] = useState(true);
+  const [language, setLanguage] = useState<AppLanguage>('en');
+  const languageRef = useRef<AppLanguage>('en');
+  languageRef.current = language;
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [needsGesture, setNeedsGesture] = useState(false);
   const [fusedState, setFusedState] = useState<FusedState>(INITIAL_FUSED);
@@ -99,7 +104,7 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
     {
       id: 'welcome',
       role: 'assistant',
-      text: "Live multimodal sensing is ready. Just look at the camera and talk naturally—I'll track your facial expressions, vocal tone, and mood shifts in real time!",
+      text: "Hi there. Take your time — turn on your camera or mic whenever you're ready, and talk naturally. I'm here to listen.",
       emotion: 'neutral',
       confidence: 0.9,
       provider: 'system',
@@ -117,6 +122,12 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
   const frameTimerRef = useRef<number | null>(null);
   const hiddenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const calibrateNextFrameRef = useRef<boolean>(false);
+  const lastHttpFrameAtRef = useRef<number>(0);
+  const lastHttpAudioAtRef = useRef<number>(0);
+  const latestVideoScoresRef = useRef<{ scores: Record<string, number>; confidence: number } | null>(null);
+  const latestAudioScoresRef = useRef<{ scores: Record<string, number>; confidence: number } | null>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  messagesRef.current = messages;
   const onReplyRef = useRef(onAssistantReply);
   onReplyRef.current = onAssistantReply;
 
@@ -206,10 +217,37 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
 
       ws.onclose = () => {
         if (!active) return;
-        setConnected(false);
-        reconnectTimer = window.setTimeout(connect, 1800);
+        fetch('/api/health')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!active) return;
+            if (data?.status === 'ok') {
+              setConnected(true);
+              if (data.video_engine) setVideoEngine(data.video_engine);
+              if (data.llm_provider) setLlmProvider(data.llm_provider);
+            } else {
+              setConnected(false);
+            }
+          })
+          .catch(() => {
+            if (active) setConnected(false);
+          });
+        reconnectTimer = window.setTimeout(connect, 4500);
       };
     };
+
+    // Also probe /api/health immediately so serverless HTTP environments mark Live promptly
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.status === 'ok') {
+          setConnected(true);
+          if (data.video_engine) setVideoEngine(data.video_engine);
+          if (data.llm_provider) setLlmProvider(data.llm_provider);
+        }
+      })
+      .catch(() => undefined);
 
     connect();
     return () => {
@@ -257,7 +295,7 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
         const ws = wsRef.current;
         const vid = videoElRef.current;
         const cvs = hiddenCanvasRef.current;
-        if (!ws || ws.readyState !== WebSocket.OPEN || !vid || !cvs || vid.readyState < 2) {
+        if (!vid || !cvs || vid.readyState < 2) {
           return;
         }
         const ctx = cvs.getContext('2d');
@@ -266,7 +304,52 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
         const jpegUrl = cvs.toDataURL('image/jpeg', 0.8);
         const calibrate = calibrateNextFrameRef.current;
         calibrateNextFrameRef.current = false;
-        ws.send(JSON.stringify({ type: 'video_frame', data: jpegUrl, calibrate }));
+
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'video_frame', data: jpegUrl, calibrate }));
+          return;
+        }
+
+        // HTTP REST fallback when WebSocket is unavailable (e.g. serverless deployment)
+        const now = Date.now();
+        if (now - lastHttpFrameAtRef.current < 850) return;
+        lastHttpFrameAtRef.current = now;
+        fetch('/api/analyze/frame', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: jpegUrl }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((res) => {
+            if (!res) return;
+            setVideoTelemetry(res);
+            if (res.face_detected && res.scores) {
+              latestVideoScoresRef.current = { scores: res.scores, confidence: res.confidence };
+              setFusedState((prev) => {
+                const next: FusedState = {
+                  ...prev,
+                  dominant_emotion: res.dominant,
+                  confidence: res.confidence,
+                  scores: res.scores,
+                  modality_weights: { video: 1, audio: 0, text: 0 },
+                  active_cues: res.cue ? [res.cue] : prev.active_cues,
+                  modalities: {
+                    ...prev.modalities,
+                    video: {
+                      active: true,
+                      confidence: res.confidence,
+                      dominant: res.dominant,
+                      cues: res.cue ? [res.cue] : [],
+                      scores: res.scores,
+                    },
+                  },
+                };
+                pushTimeline(next);
+                return next;
+              });
+            }
+          })
+          .catch(() => undefined);
       }, 180);
 
       setCameraOn(true);
@@ -329,15 +412,35 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
         if (bufferAcc.length >= targetSamples) {
           const chunk = new Float32Array(bufferAcc.splice(0, targetSamples));
           const ws = wsRef.current;
+          const pcm16 = downsampleTo16k(chunk, audioCtx.sampleRate);
+          const b64 = int16ToBase64(pcm16);
           if (ws && ws.readyState === WebSocket.OPEN) {
-            const pcm16 = downsampleTo16k(chunk, audioCtx.sampleRate);
             ws.send(
               JSON.stringify({
                 type: 'audio_chunk',
                 sample_rate: 16000,
-                data: int16ToBase64(pcm16),
+                data: b64,
               })
             );
+          } else {
+            const now = Date.now();
+            if (now - lastHttpAudioAtRef.current >= 1200) {
+              lastHttpAudioAtRef.current = now;
+              fetch('/api/analyze/audio', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sample_rate: 16000, data: b64 }),
+              })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((res) => {
+                  if (!res) return;
+                  setAudioTelemetry(res);
+                  if (res.speech_detected && res.scores) {
+                    latestAudioScoresRef.current = { scores: res.scores, confidence: res.confidence };
+                  }
+                })
+                .catch(() => undefined);
+            }
           }
         }
       };
@@ -374,13 +477,68 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
 
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'chat_message', text: cleaned }));
+        ws.send(
+          JSON.stringify({
+            type: 'chat_message',
+            text: cleaned,
+            language: languageRef.current,
+          })
+        );
       } else {
-        setAwaitingReply(false);
+        // HTTP REST fallback when WebSocket is unavailable (e.g. serverless deployment)
+        const historyPayload = messagesRef.current.slice(-6).map((m) => ({
+          role: m.role,
+          text: m.text,
+        }));
+        fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: cleaned,
+            history: historyPayload,
+            language: languageRef.current,
+            video_scores: latestVideoScoresRef.current?.scores ?? null,
+            video_confidence: latestVideoScoresRef.current?.confidence ?? 0,
+            audio_scores: latestAudioScoresRef.current?.scores ?? null,
+            audio_confidence: latestAudioScoresRef.current?.confidence ?? 0,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((msg) => {
+            setAwaitingReply(false);
+            if (!msg) return;
+            if (msg.provider) setLlmProvider(msg.provider);
+            if (msg.fused_state) {
+              setFusedState(msg.fused_state);
+              pushTimeline(msg.fused_state);
+            }
+            const replyMsg: ChatMessage = {
+              id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              role: 'assistant',
+              text: msg.reply,
+              emotion: (msg.fused_state?.dominant_emotion || 'neutral') as EmotionLabel,
+              confidence: Number(msg.fused_state?.confidence || 0.5),
+              provider: msg.provider,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            };
+            setMessages((prev) => [...prev, replyMsg]);
+            onReplyRef.current?.(msg.reply);
+          })
+          .catch(() => {
+            setAwaitingReply(false);
+          });
       }
     },
-    [fusedState.confidence, fusedState.dominant_emotion]
+    [fusedState.confidence, fusedState.dominant_emotion, pushTimeline]
   );
+
+  const changeLanguage = useCallback((nextLang: AppLanguage) => {
+    setLanguage(nextLang);
+    languageRef.current = nextLang;
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'set_language', language: nextLang }));
+    }
+  }, []);
 
   const calibrateNeutral = useCallback(() => {
     calibrateNextFrameRef.current = true;
@@ -426,6 +584,7 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
     cameraOn,
     micOn,
     proactiveMode,
+    language,
     mediaError,
     needsGesture,
     fusedState,
@@ -442,6 +601,7 @@ export function useEmotionStream(onAssistantReply?: (text: string) => void) {
     startMic,
     stopMic,
     sendChatMessage,
+    changeLanguage,
     calibrateNeutral,
     toggleProactiveMode,
     resetSession,

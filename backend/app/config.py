@@ -6,8 +6,24 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-MODELS_DIR = BASE_DIR / "models"
-MODELS_DIR.mkdir(parents=True, exist_ok=True)
+_DEFAULT_MODELS_DIR = BASE_DIR / "models"
+
+
+def _resolve_models_dir() -> Path:
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        tmp_dir = Path("/tmp/emotisense_models")
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        return tmp_dir
+    try:
+        _DEFAULT_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        return _DEFAULT_MODELS_DIR
+    except OSError:
+        tmp_dir = Path("/tmp/emotisense_models")
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        return tmp_dir
+
+
+MODELS_DIR = _resolve_models_dir()
 
 EMOTIONS: tuple[str, ...] = (
     "happy",
@@ -58,7 +74,7 @@ CORS_ORIGINS: list[str] = [
     origin.strip()
     for origin in os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000",
+        "*",
     ).split(",")
     if origin.strip()
 ]

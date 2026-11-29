@@ -83,7 +83,7 @@ export function ArchitectureDrawer({ open, videoEngine, onClose }: ArchitectureD
             marginTop: 14,
             padding: 12,
             borderRadius: 12,
-            background: 'rgba(2, 6, 23, 0.7)',
+            background: 'var(--surface-subtle)',
             border: '1px solid var(--border)',
             fontSize: '0.84rem',
           }}

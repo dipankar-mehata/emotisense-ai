@@ -10,13 +10,14 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { EMOTION_UI, type ChatMessage, type EmotionLabel } from '../types/emotion';
+import { EMOTION_UI, type AppLanguage, type ChatMessage, type EmotionLabel } from '../types/emotion';
 
 interface ChatPanelProps {
   messages: ChatMessage[];
   awaitingReply: boolean;
   currentEmotion: EmotionLabel;
   llmProvider: string;
+  language: AppLanguage;
   ttsEnabled: boolean;
   proactiveMode: boolean;
   speechSupported: boolean;
@@ -31,11 +32,17 @@ interface ChatPanelProps {
   onSendMessage: (text: string) => void;
 }
 
+const QUICK_PROMPTS: Record<AppLanguage, string[]> = {
+  en: ['How am I looking right now?', 'Explain how your fusion works.', 'Feeling stressed about deadlines!'],
+  hi: ['नमस्ते! आज मैं बहुत खुश हूँ!', 'मेरा मूड अभी कैसा लग रहा है?', 'परीक्षा की थोड़ी टेंशन हो रही है।'],
+};
+
 export function ChatPanel({
   messages,
   awaitingReply,
   currentEmotion,
   llmProvider,
+  language,
   ttsEnabled,
   proactiveMode,
   speechSupported,
@@ -88,18 +95,11 @@ export function ChatPanel({
         </span>
       </div>
 
-      {/* Interactive Animated Voice Companion Orb */}
-      <div
-        className="voice-orb-bar"
-        style={{ borderColor: `${ui.color}55`, background: ui.bg }}
-      >
+      {/* Interactive Voice Companion Bar */}
+      <div className="voice-orb-bar">
         <button
           type="button"
-          className={`voice-orb ${listening || aiSpeaking ? 'pulsing' : ''}`}
-          style={{
-            background: `radial-gradient(circle at 30% 30%, ${ui.color}, #1e293b)`,
-            boxShadow: `0 0 24px ${ui.color}66`,
-          }}
+          className={`voice-orb ${!voiceActive && !aiSpeaking ? 'paused' : ''} ${listening || aiSpeaking ? 'pulsing' : ''}`}
           aria-label={
             aiSpeaking
               ? 'Interrupt AI voice'
@@ -110,25 +110,25 @@ export function ChatPanel({
           onClick={aiSpeaking ? onInterruptSpeech : onToggleVoiceLoop}
         >
           {aiSpeaking ? (
-            <Square size={18} aria-hidden="true" />
+            <Square size={16} aria-hidden="true" />
           ) : (
-            <AudioLines size={22} aria-hidden="true" />
+            <AudioLines size={20} aria-hidden="true" />
           )}
         </button>
 
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ fontWeight: 600, fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: 6 }}>
             <span>{orbState}</span>
-            <span style={{ color: ui.color, fontSize: '0.82rem' }}>
-              {ui.emoji} {ui.label}
+            <span style={{ color: 'var(--accent)', fontSize: '0.82rem', fontWeight: 500 }}>
+              · {ui.emoji} {language === 'hi' ? ui.labelHi : ui.label}
             </span>
           </div>
-          <div style={{ fontSize: '0.77rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {interimText
               ? `Hearing: "${interimText}"`
               : speechSupported
-                ? 'Speak freely—AI replies automatically when you pause.'
-                : 'Browser speech dictation unavailable; type below to converse.'}
+                ? 'Speak freely — I will reply when you pause.'
+                : 'Type a message below to talk.'}
           </div>
         </div>
 
@@ -137,19 +137,19 @@ export function ChatPanel({
             type="button"
             className={`btn ${proactiveMode ? 'btn-active' : ''}`}
             aria-pressed={proactiveMode}
-            title="AI proactively checks in when your facial/vocal mood shifts"
+            title="Proactively check in when your mood shifts"
             onClick={onToggleProactive}
             style={{ padding: '5px 9px', fontSize: '0.75rem', minBlockSize: '32px' }}
           >
             <Sparkles size={14} aria-hidden="true" />
-            Mood Watch
+            Check-ins
           </button>
 
           <button
             type="button"
             className={`btn ${ttsEnabled ? 'btn-active' : ''}`}
             aria-pressed={ttsEnabled}
-            aria-label={ttsEnabled ? 'Mute AI spoken voice' : 'Enable AI spoken voice'}
+            aria-label={ttsEnabled ? 'Mute spoken voice' : 'Enable spoken voice'}
             onClick={onToggleTts}
             style={{ padding: '5px 9px', fontSize: '0.75rem', minBlockSize: '32px' }}
           >
@@ -166,14 +166,14 @@ export function ChatPanel({
               <div className="chat-meta">
                 <span>
                   {msg.role === 'user'
-                    ? 'You (Voice/Text)'
+                    ? 'You'
                     : msg.isProactive
-                      ? 'EmotiSense AI · Mood Check-in'
-                      : 'EmotiSense AI'}{' '}
+                      ? 'EmotiSense · Check-in'
+                      : 'EmotiSense'}{' '}
                   · {msg.timestamp}
                 </span>
-                <span style={{ color: msgUi.color }}>
-                  {msgUi.emoji} {msgUi.label} ({Math.round(msg.confidence * 100)}%)
+                <span>
+                  {msgUi.emoji} {language === 'hi' ? msgUi.labelHi : msgUi.label}
                 </span>
               </div>
               <div>{msg.text}</div>
@@ -182,9 +182,22 @@ export function ChatPanel({
         })}
         {awaitingReply && (
           <div className="chat-bubble assistant" style={{ color: 'var(--text-muted)' }}>
-            Thinking with open-source AI + live emotion telemetry...
+            Listening &amp; thinking...
           </div>
         )}
+      </div>
+
+      <div className="quick-prompts" aria-label="Sample prompts">
+        {QUICK_PROMPTS[language].map((prompt) => (
+          <button
+            key={prompt}
+            type="button"
+            className="chip-btn"
+            onClick={() => onSendMessage(prompt)}
+          >
+            {prompt}
+          </button>
+        ))}
       </div>
 
       <form className="chat-form" onSubmit={handleSubmit}>
@@ -197,14 +210,18 @@ export function ChatPanel({
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Speak naturally or type a quick message..."
+          placeholder={
+            language === 'hi'
+              ? 'हिन्दी / Hinglish में बोलें या यहाँ लिखें...'
+              : 'Speak naturally or type a quick message...'
+          }
           autoComplete="off"
         />
 
         {speechSupported && (
           <button
             type="button"
-            className={`btn ${voiceActive ? 'btn-active' : 'btn-danger'}`}
+            className={`btn ${voiceActive ? 'btn-active' : ''}`}
             aria-pressed={voiceActive}
             aria-label={voiceActive ? 'Mute voice conversation' : 'Resume voice conversation'}
             onClick={onToggleVoiceLoop}

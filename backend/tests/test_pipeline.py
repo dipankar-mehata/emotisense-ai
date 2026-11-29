@@ -119,6 +119,26 @@ def test_mood_shift_event_emitted() -> None:
     assert fused["mood_shift"]["to_emotion"] == "happy"
 
 
+def test_hindi_and_hinglish_emotion_and_reply() -> None:
+    analyzer = TextEmotionAnalyzer()
+    hi_happy = analyzer.analyze("मैं आज बहुत खुश हूँ!")
+    assert hi_happy.dominant == "happy"
+    assert hi_happy.detected_script == "hi"
+
+    hi_neg = analyzer.analyze("मैं खुश नहीं हूँ, बहुत उदास हूँ।")
+    assert hi_neg.dominant == "sad"
+
+    hinglish_fear = analyzer.analyze("Exam ko lekar bahut tension aur darr lag raha hai")
+    assert hinglish_fear.dominant == "fearful"
+
+    client = TestClient(app)
+    res = client.post("/api/chat", json={"message": "नमस्ते! आज मैं बहुत खुश हूँ!", "language": "hi"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["text_analysis"]["dominant"] == "happy"
+    assert any("\u0900" <= ch <= "\u097f" for ch in body["reply"])
+
+
 def test_built_frontend_served_by_fastapi() -> None:
     client = TestClient(app)
     resp = client.get("/")
