@@ -446,21 +446,24 @@ class VideoEmotionAnalyzer:
         tight_resized = cv2.resize(tight_crop, (64, 64), interpolation=cv2.INTER_AREA)
         tight_flipped = cv2.flip(tight_resized, 1)
 
-        batch = np.stack(
-            [
-                resized.astype(np.float32),
-                flipped.astype(np.float32),
-                tight_resized.astype(np.float32),
-                tight_flipped.astype(np.float32),
-            ],
-            axis=0,
-        )[:, np.newaxis, :, :]
-        logits_batch = self._fer_session.run(None, {self._fer_input_name: batch})[0]
+        views = [
+            resized.astype(np.float32),
+            flipped.astype(np.float32),
+            tight_resized.astype(np.float32),
+            tight_flipped.astype(np.float32),
+        ]
+        # FERPlus ONNX model has a fixed batch size of 1, so run each TTA view individually
+        logits_list = [
+            self._fer_session.run(
+                None, {self._fer_input_name: v[np.newaxis, np.newaxis, :, :]}
+            )[0][0]
+            for v in views
+        ]
         raw_logits = (
-            0.35 * logits_batch[0]
-            + 0.35 * logits_batch[1]
-            + 0.15 * logits_batch[2]
-            + 0.15 * logits_batch[3]
+            0.35 * logits_list[0]
+            + 0.35 * logits_list[1]
+            + 0.15 * logits_list[2]
+            + 0.15 * logits_list[3]
         ).astype(np.float32)
 
         # Gentle per-session logit smoothing to suppress single-frame blink/noise spikes
