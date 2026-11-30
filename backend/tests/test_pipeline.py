@@ -145,3 +145,50 @@ def test_built_frontend_served_by_fastapi() -> None:
     assert resp.status_code == 200
     assert "EmotiSense AI" in resp.text
 
+
+
+def test_cpp_engine_fusion_and_features():
+    from app.cpp_bridge import (
+        compute_image_stats_cpp,
+        extract_audio_features_cpp,
+        fuse_emotions_cpp,
+        get_engine_version,
+        is_cpp_available,
+    )
+
+    assert is_cpp_available() is True
+    assert "C++17" in get_engine_version()
+
+    dom, conf, probs, valence, arousal = fuse_emotions_cpp(
+        text_probs={"happy": 0.8, "neutral": 0.2},
+        text_weight=1.0,
+    )
+    assert dom == "happy"
+    assert conf > 0.7
+    assert valence > 0.0
+    assert 0.0 <= arousal <= 1.0
+    assert abs(sum(probs.values()) - 1.0) < 1e-6
+
+    rms, zcr = extract_audio_features_cpp([0.5, -0.5, 0.5, -0.5])
+    assert abs(rms - 0.5) < 1e-5
+    assert zcr > 0.5
+
+    mean, std = compute_image_stats_cpp(bytes([100, 100, 200, 200]))
+    assert abs(mean - 150.0) < 1e-5
+    assert abs(std - 50.0) < 1e-5
+
+
+def test_python_web_ui():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    res_get = client.get("/")
+    assert res_get.status_code == 200
+    assert "EmotiSense AI" in res_get.text
+    assert "EmotiSense-C++17" in res_get.text
+
+    res_post = client.post("/", data={"text": "I am so happy and excited today!"})
+    assert res_post.status_code == 200
+    assert "Dominant Emotion" in res_post.text
+    assert "Happy" in res_post.text

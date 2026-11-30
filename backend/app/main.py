@@ -8,10 +8,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from urllib.parse import parse_qs
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .audio_emotion import AudioEmotionAnalyzer
@@ -26,10 +26,12 @@ from .config import (
     OPENAI_API_KEY,
 )
 from .conversation_engine import EmpatheticConversationEngine
+from .cpp_bridge import fuse_emotions_cpp
 from .fusion_engine import MultimodalFusionEngine
 from .models_manager import ensure_models
 from .text_emotion import TextEmotionAnalyzer
 from .video_emotion import VideoEmotionAnalyzer, VideoSessionTracker
+from .web_ui import render_page
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("emotisense.api")
@@ -449,15 +451,43 @@ async def websocket_session(websocket: WebSocket) -> None:
         logger.info("WebSocket client disconnected")
 
 
-_FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
-if _FRONTEND_DIST.exists():
-    assets_dir = _FRONTEND_DIST / "assets"
-    if assets_dir.exists():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+@app.get("/", response_class=HTMLResponse)
+def index_get() -> HTMLResponse:
+    return HTMLResponse(content=render_page())
 
-    @app.get("/{full_path:path}")
-    def serve_spa(full_path: str):
-        candidate = _FRONTEND_DIST / full_path
-        if full_path and candidate.exists() and candidate.is_file():
-            return FileResponse(str(candidate))
-        return FileResponse(str(_FRONTEND_DIST / "index.html"))
+
+@app.post("/", response_class=HTMLResponse)
+async def index_post(request: Request) -> HTMLResponse:
+    raw_body = (await request.body()).decode("utf-8", errors="replace")
+    parsed = parse_qs(raw_body)
+    text = (parsed.get("text", [""])[0] or "").strip()
+    if not text:
+        return HTMLResponse(content=render_page())
+    analysis = text_analyzer.analyze(text)
+    dom, conf, probs, valence, arousal = fuse_emotions_cpp(
+        text_probs=analysis.scores,
+        text_weight=1.0,
+    )
+    reply_text = await conversation_engine.generate_reply(
+        user_message=text,
+        fused_state={
+            "dominant_emotion": dom,
+            "confidence": conf,
+            "scores": probs,
+            "valence": valence,
+            "arousal": arousal,
+        },
+        history=[],
+        language="en",
+    )
+    return HTMLResponse(
+        content=render_page(
+            input_text=text,
+            dominant_emotion=dom,
+            confidence=conf,
+            probs=probs,
+            valence=valence,
+            arousal=arousal,
+            reply_text=reply_text.reply,
+        )
+    )

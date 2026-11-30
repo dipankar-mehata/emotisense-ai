@@ -1,1 +1,0 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/architecturedrawer.tsx","./src/components/chatpanel.tsx","./src/components/modalitypanel.tsx","./src/components/videopanel.tsx","./src/hooks/useemotionstream.ts","./src/hooks/usespeechinput.ts","./src/types/emotion.ts"],"version":"5.9.3"}
